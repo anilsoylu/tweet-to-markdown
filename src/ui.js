@@ -74,40 +74,54 @@
     @keyframes ttm-ov-in{from{opacity:0}to{opacity:1}}
     @keyframes ttm-card-in{from{opacity:0;transform:translateY(8px) scale(.97)}to{opacity:1;transform:none}}
     .ov{position:fixed;inset:0;background:rgba(0,0,0,.6);z-index:2147483647;
-        display:flex;align-items:center;justify-content:center;padding:24px;
-        animation:ttm-ov-in .18s ease-out;}
+        display:flex;align-items:center;justify-content:center;padding:min(24px,3vw);
+        animation:ttm-ov-in .18s cubic-bezier(.23,1,.32,1);}
     .ov.busy{background:rgba(0,0,0,.92);}
-    .card{--bg:#fff;--fg:#0f1419;--border:rgba(0,0,0,.12);--xhover:rgba(15,20,25,.1);
+    .card{color-scheme:light;--bg:#fff;--fg:#0f1419;--border:rgba(0,0,0,.12);--xhover:rgba(15,20,25,.1);
           background:var(--bg);color:var(--fg);width:min(720px,94vw);max-height:88vh;
           display:flex;flex-direction:column;border-radius:16px;overflow:hidden;
-          box-shadow:0 24px 64px rgba(0,0,0,.45);
+          border:1px solid var(--border);box-shadow:0 24px 64px rgba(0,0,0,.45);
           font:14px/1.5 'Inter',-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,sans-serif;
           animation:ttm-card-in .2s cubic-bezier(.2,.8,.2,1);}
-    .card.ttm-dark{--bg:#15202b;--fg:#e7e9ea;--border:rgba(255,255,255,.14);--xhover:rgba(239,243,244,.1);}
-    @media (prefers-reduced-motion: reduce){.ov,.card{animation:none;}}
-    header{display:flex;gap:12px;align-items:center;justify-content:space-between;
+    /* color-scheme also themes the textarea's native scrollbar. */
+    .card.ttm-dark{color-scheme:dark;--bg:#15202b;--fg:#e7e9ea;--border:rgba(255,255,255,.14);--xhover:rgba(239,243,244,.1);}
+    /* Reduced motion keeps the fade and drops the rise and scale. */
+    @media (prefers-reduced-motion: reduce){.card{animation-name:ttm-ov-in;}}
+    header{display:flex;flex-wrap:wrap;gap:12px;align-items:center;justify-content:space-between;
            padding:14px 16px;border-bottom:1px solid var(--border);}
-    .titles{display:flex;flex-direction:column;gap:1px;min-width:0;}
+    /* Progress sits beside the title, not under it: a line that comes and goes would
+       resize the header and move the centered card while collection runs. */
+    .titles{display:flex;align-items:baseline;gap:8px;min-width:0;}
     .titles strong{font-size:16px;font-weight:700;}
-    .titles span{font-size:13px;opacity:.6;}
-    .row{display:flex;gap:8px;align-items:center;}
+    .titles span{font-size:13px;opacity:.6;font-variant-numeric:tabular-nums;}
+    .row{display:flex;flex-wrap:wrap;justify-content:flex-end;gap:8px;align-items:center;margin-inline-start:auto;}
     textarea{flex:1;min-height:340px;border:0;outline:0;resize:none;padding:18px;
              background:transparent;color:var(--fg);tab-size:2;
              white-space:pre-wrap;word-break:break-word;
              font:13px/1.6 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;}
     button{display:inline-flex;align-items:center;gap:6px;
-           padding:8px 14px;border-radius:9999px;border:1px solid rgba(127,127,127,.4);
+           padding:8px 14px;border-radius:9999px;border:1px solid rgba(127,127,127,.4);white-space:nowrap;
            background:transparent;color:inherit;cursor:pointer;
-           font:600 14px/1 inherit;transition:opacity .15s,background-color .15s,box-shadow .15s;}
-    button:hover{opacity:.85;}
+           font:600 14px/1 inherit;
+           transition:opacity .15s,background-color .15s,box-shadow .15s,transform 160ms cubic-bezier(.23,1,.32,1);}
+    button:active:not(:disabled){transform:scale(.97);}
+    @media (hover: hover) and (pointer: fine){
+      button:hover:not(:disabled){opacity:.85;}
+      .ttm-x:hover{background:var(--xhover);}
+    }
+    button:disabled{opacity:.4;cursor:default;}
     button:focus-visible{outline:0;box-shadow:0 0 0 2px #1d9bf0;}
     button.primary{background:#1d9bf0;color:#fff;border-color:#1d9bf0;}
     button svg{display:block;}
     .ttm-x{width:36px;height:36px;padding:0;border:0;border-radius:9999px;justify-content:center;}
-    .ttm-x:hover{background:var(--xhover);}
     .ok{display:inline-flex;align-items:center;gap:4px;color:#00ba7c;font-size:13px;font-weight:600;}`;
 
-  let host, taEl, subEl, okEl, ovEl, keyHandler, closed = false;
+  let host, taEl, subEl, okEl, ovEl, keyHandler, actionBtns = [], closed = false;
+
+  // Copy and download act on the result; while collecting, the box holds a status line.
+  function setActions(markdown, busy) {
+    for (const b of actionBtns) b.disabled = !!busy || !markdown;
+  }
 
   function ensureShadow() {
     if (host) return host.shadowRoot;
@@ -117,22 +131,24 @@
     return host.attachShadow({ mode: 'open' });
   }
 
-  // Detect X's active theme (Default/Dim/Lights-out are set in-app, independent of
-  // the OS color scheme) from the page background luminance. Skips transparent
-  // backgrounds and falls back from <body> to <html>.
-  function pageIsDark() {
+  // X's active theme (Default/Dim/Lights-out, set in-app and independent of the OS
+  // scheme) read from the page background: the card takes that exact colour, so it sits
+  // on Lights-out black rather than Dim blue. Skips transparent backgrounds and falls
+  // back from <body> to <html>. Returns null when nothing opaque is found.
+  function pageTheme() {
     try {
       for (const node of [document.body, document.documentElement]) {
         if (!node) continue;
-        const m = getComputedStyle(node).backgroundColor.match(/[\d.]+/g);
+        const bg = getComputedStyle(node).backgroundColor;
+        const m = bg.match(/[\d.]+/g);
         if (!m) continue;
         const alpha = m.length >= 4 ? parseFloat(m[3]) : 1;
         if (alpha === 0) continue; // transparent → try the next element
         const r = +m[0], g = +m[1], b = +m[2];
-        return (0.2126 * r + 0.7152 * g + 0.0722 * b) < 128;
+        return { bg, dark: (0.2126 * r + 0.7152 * g + 0.0722 * b) < 128 };
       }
-      return false;
-    } catch (e) { return false; }
+    } catch (e) { /* fall through to the light default */ }
+    return null;
   }
 
   function showPanel(markdown, subtitle, busy) {
@@ -142,6 +158,7 @@
       if (taEl) taEl.value = markdown;
       if (subEl) subEl.textContent = subtitle || '';
       if (ovEl) ovEl.classList.toggle('busy', !!busy);
+      setActions(markdown, busy);
       return;
     }
     const style = el('style'); style.textContent = PANEL_CSS;
@@ -154,6 +171,9 @@
     closeBtn.appendChild(icon(ICONS.close, 18));
     taEl = el('textarea', { spellcheck: false, value: markdown });
     taEl.setAttribute('aria-label', 'Markdown çıktısı');
+    taEl.dir = 'auto';   // Markdown follows its own text, not an RTL page's direction
+    actionBtns = [copyBtn, dlBtn];
+    setActions(markdown, busy);
     subEl = el('span', { textContent: subtitle || '' });
 
     const titles = el('div', { className: 'titles' }, [
@@ -162,7 +182,9 @@
     const header = el('header', null, [
       titles, el('div', { className: 'row' }, [okEl, copyBtn, dlBtn, closeBtn])
     ]);
-    const card = el('div', { className: pageIsDark() ? 'card ttm-dark' : 'card' }, [header, taEl]);
+    const theme = pageTheme();
+    const card = el('div', { className: theme && theme.dark ? 'card ttm-dark' : 'card' }, [header, taEl]);
+    if (theme) card.style.setProperty('--bg', theme.bg);
     const ov = el('div', { className: busy ? 'ov busy' : 'ov' }, [card]);
     ovEl = ov;
     ov.setAttribute('role', 'dialog');
