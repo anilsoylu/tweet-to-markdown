@@ -9,28 +9,37 @@
   const computedStyle = (el) =>
     (typeof getComputedStyle === 'function' ? getComputedStyle(el) : null);
 
+  // The old Draft.js body styles spans (computed weight/style); the new body uses tags.
   function emphasisOf(node, ctx, style) {
+    const tag = node.nodeName;
+    const tagged = {
+      bold: ctx.bold || tag === 'B' || tag === 'STRONG',
+      italic: ctx.italic || tag === 'I' || tag === 'EM',
+      href: ctx.href
+    };
     const cs = style(node);
-    if (!cs) return ctx;
+    if (!cs) return tagged;
     return {
-      bold: ctx.bold || parseInt(cs.fontWeight, 10) >= 700,
-      italic: ctx.italic || cs.fontStyle === 'italic',
+      bold: tagged.bold || parseInt(cs.fontWeight, 10) >= 700,
+      italic: tagged.italic || cs.fontStyle === 'italic',
       href: ctx.href
     };
   }
 
   // Formatting is carried as per-run flags rather than markers so the serializer can
   // merge adjacent same-format runs; X splits one bold phrase across several spans.
+  function runsFromNode(node, style, ctx, out) {
+    if (node.nodeType === 3) out.push({ text: node.textContent, ...ctx });
+    else if (node.nodeName === 'IMG') out.push({ text: node.getAttribute('alt') || '', ...ctx });
+    else if (node.nodeName === 'BR') out.push({ text: '\n', ...ctx });
+    else if (node.nodeName === 'A') {
+      const href = node.getAttribute('href') || '';
+      runsFrom(node, style, { ...ctx, href: isExternalLink(href) ? href : ctx.href }, out);
+    } else runsFrom(node, style, emphasisOf(node, ctx, style), out);
+  }
+
   function runsFrom(el, style, ctx, out) {
-    for (const node of el.childNodes) {
-      if (node.nodeType === 3) out.push({ text: node.textContent, ...ctx });
-      else if (node.nodeName === 'IMG') out.push({ text: node.getAttribute('alt') || '', ...ctx });
-      else if (node.nodeName === 'BR') out.push({ text: '\n', ...ctx });
-      else if (node.nodeName === 'A') {
-        const href = node.getAttribute('href') || '';
-        runsFrom(node, style, { ...ctx, href: isExternalLink(href) ? href : ctx.href }, out);
-      } else runsFrom(node, style, emphasisOf(node, ctx, style), out);
-    }
+    for (const node of el.childNodes) runsFromNode(node, style, ctx, out);
     return out;
   }
 
@@ -63,6 +72,58 @@
     };
   }
 
+  // New-UI body: semantic HTML, so the tag decides the block (no Draft.js class names).
+  function listItems(list, style, depth, out) {
+    for (const li of list.children) {
+      const runs = [];
+      const nested = [];
+      for (const node of li.childNodes) {
+        if (node.nodeName === 'UL' || node.nodeName === 'OL') nested.push(node);
+        else runsFromNode(node, style, BLANK, runs);
+      }
+      out.push({ depth, runs });
+      for (const sub of nested) listItems(sub, style, depth + 1, out);
+    }
+    return out;
+  }
+
+  function htmlBlocks(root, style) {
+    const blocks = [];
+    for (const el of root.children) {
+      const tag = el.nodeName;
+      if (/^H[1-6]$/.test(tag)) blocks.push({ type: 'heading', level: Number(tag[1]), text: plainText(el) });
+      else if (tag === 'UL' || tag === 'OL') {
+        blocks.push({ type: 'list', ordered: tag === 'OL', items: listItems(el, style, 0, []) });
+      } else if (tag === 'HR') blocks.push({ type: 'rule' });
+      else if (tag === 'PRE') blocks.push(codeBlock(el));
+      else if (tag === 'TABLE') blocks.push(tableBlock(el, style));
+      else if (tag === 'BLOCKQUOTE') blocks.push({ type: 'quote', blocks: htmlBlocks(el, style) });
+      else if (tag === 'FIGURE') {
+        blocks.push(...Array.from(el.querySelectorAll(SELECTORS.photo))
+          .map((img) => ({ type: 'image', url: toOriginalImage(img.src) })));
+      } else {
+        const runs = runsOf(el, style);
+        if (runs.map((r) => r.text).join('').trim()) blocks.push({ type: 'para', runs });
+      }
+    }
+    return blocks;
+  }
+
+  // One segment of the new body: prose (html), an embedded post, or a code block.
+  function segmentBlocks(el, style) {
+    if (el.matches(SELECTORS.articleHtml)) return htmlBlocks(el, style);
+    const frame = el.querySelector(SELECTORS.embeddedTweet);
+    if (frame) {
+      const id = (frame.getAttribute('data-href') || '').match(/\/status\/(\d+)/);
+      if (!id) return [];
+      const author = Array.from(frame.querySelectorAll('a[href]'))
+        .map((a) => (a.getAttribute('href') || '').match(/^\/(?!i\/)([^/]+)$/))
+        .find(Boolean);
+      return [{ type: 'embed', id: id[1], handle: author ? author[1] : '' }];
+    }
+    return el.querySelector('pre') ? [codeBlock(el)] : [];
+  }
+
   function blocksFrom(el, style) {
     const heading = el.querySelector('h1, h2');
     if (heading) {
@@ -85,15 +146,19 @@
   }
 
   function extractArticle(article, style) {
+    // The old UI wraps the article in a read view; the new one has only the parts.
     const view = article.querySelector(SELECTORS.articleReadView);
-    if (!view) return null;
-    const titleEl = view.querySelector(SELECTORS.articleTitle);
-    const body = view.querySelector(SELECTORS.articleBody);
-    const container = body && body.firstElementChild;
+    const scope = view || article;
+    const body = scope.querySelector(SELECTORS.articleBody);
+    if (!view && !body) return null;
+    const titleEl = scope.querySelector(SELECTORS.articleTitle);
+    // The new body also holds a <style> before its segment container.
+    const container = body && Array.from(body.children).find((c) => c.nodeName !== 'STYLE');
+    const walk = view ? blocksFrom : segmentBlocks;
     const st = style || computedStyle;
     const blocks = [];
     if (container) {
-      for (const el of container.children) blocks.push(...blocksFrom(el, st));
+      for (const el of container.children) blocks.push(...walk(el, st));
     }
     return { title: titleEl ? titleEl.textContent.trim() : '', blocks };
   }
@@ -147,10 +212,9 @@
     return [line(block.header || []), '| ' + Array(width).fill('---').join(' | ') + ' |', ...rows.map(line)];
   }
 
-  function articleToMarkdown(art) {
-    if (!art || !Array.isArray(art.blocks) || art.blocks.length === 0) return '';
+  function renderBlocks(blocks) {
     const lines = [];
-    for (const b of art.blocks) {
+    for (const b of blocks) {
       if (b.type === 'heading') lines.push('#'.repeat(b.level + 1) + ' ' + b.text);
       else if (b.type === 'para') lines.push(renderRuns(b.runs));
       else if (b.type === 'image') lines.push('![image](' + b.url + ')');
@@ -162,13 +226,23 @@
       }
       else if (b.type === 'list') lines.push(listLines(b).join('\n'));
       else if (b.type === 'table') lines.push(tableLines(b).join('\n'));
-      else continue;
+      else if (b.type === 'rule') lines.push('---');
+      else if (b.type === 'embed') {
+        lines.push('[Embedded post' + (b.handle ? ' by @' + b.handle : '') + '](https://x.com/i/status/' + b.id + ')');
+      } else if (b.type === 'quote') {
+        lines.push(renderBlocks(b.blocks).split('\n').map((l) => ('> ' + l).trim()).join('\n'));
+      } else continue;
       lines.push('');
     }
     return lines.join('\n').trim();
   }
 
-  const api = { extractArticle, articleToMarkdown, renderRuns, blocksFrom };
+  function articleToMarkdown(art) {
+    if (!art || !Array.isArray(art.blocks) || art.blocks.length === 0) return '';
+    return renderBlocks(art.blocks);
+  }
+
+  const api = { extractArticle, articleToMarkdown, renderRuns, blocksFrom, segmentBlocks };
   if (isNode) module.exports = api;
   root.TTM = root.TTM || {};
   Object.assign(root.TTM, api);
