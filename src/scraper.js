@@ -4,7 +4,7 @@
   const dep = isNode
     ? Object.assign({}, require('./selectors.js'), require('./article.js'))
     : (root.TTM || {});
-  const { SELECTORS, parsePermalink, pageAuthorHandle, isExternalLink, pageStatusId,
+  const { SELECTORS, parsePermalink, snowflakeDate, tweetArticles, pageAuthorHandle, isExternalLink, pageStatusId,
           toOriginalImage, extractArticle } = dep;
 
   // Reconstruct tweet text from the tweetText node, preserving emoji and newlines.
@@ -15,6 +15,7 @@
       if (node.nodeType === 3 /* TEXT_NODE */) out += node.textContent;
       else if (node.nodeName === 'IMG') out += node.getAttribute('alt') || '';
       else if (node.nodeName === 'BR') out += '\n';
+      else if (node.nodeName === 'BUTTON') continue; // the truncation "Show more" toggle
       else if (node.nodeName === 'A') {
         const href = node.getAttribute('href') || '';
         const text = node.textContent;
@@ -25,22 +26,26 @@
   }
 
   // Elements of this tweet only — a quoted tweet embeds a full copy of every selector.
-  const own = (article, selector) => Array.from(article.querySelectorAll(selector))
-    .filter((el) => !el.closest(SELECTORS.quotedTweet));
+  // The frame may itself sit inside a feed-entry wrapper that is also a role=link, so only
+  // a frame within this article counts.
+  const own = (article, selector) => Array.from(article.querySelectorAll(selector)).filter((el) => {
+    const frame = el.closest(SELECTORS.quotedTweet);
+    return !frame || !article.contains(frame);
+  });
 
-  // A tweet's own timestamp is the one wrapped in its permalink anchor; the others
-  // (relative "· 11h" labels, cards) sit outside any anchor.
+  // The permalink is the anchor whose href is exactly /handle/status/ID. Links typed into
+  // the text or an article body can point at other tweets, so they are skipped.
   function tweetPermalink(article) {
-    for (const timeEl of own(article, SELECTORS.time)) {
-      const anchor = timeEl.closest('a');
-      const link = parsePermalink(anchor && anchor.getAttribute('href'));
-      if (link) return { ...link, timeEl };
+    const prose = SELECTORS.tweetText + ', ' + SELECTORS.articleBody;
+    for (const a of own(article, SELECTORS.permalink)) {
+      const link = parsePermalink(a.getAttribute('href'));
+      if (link && !a.closest(prose)) return link;
     }
     return null;
   }
 
-  function parseTweet(article) {
-    const link = tweetPermalink(article);
+  // The article page has no permalink anchor, so its caller supplies the link.
+  function parseTweet(article, link = tweetPermalink(article)) {
     if (!link) return null; // tweets without a parseable permalink are skipped
     const textEl = own(article, SELECTORS.tweetText)[0];
     // An article's inline photos are emitted by the block walk in their own positions;
@@ -66,7 +71,7 @@
       links,
       hasVideo: own(article, SELECTORS.videoPlayer).length > 0,
       permalink: 'https://x.com/' + link.handle + '/status/' + link.id,
-      timestamp: link.timeEl.getAttribute('datetime')
+      timestamp: snowflakeDate(link.id)
     };
   }
 
@@ -82,6 +87,19 @@
       cap = setTimeout(done, capMs);
       restart();
     });
+  }
+
+  // The new UI cuts a long tweet short and leaves a button inside the text element; the
+  // rest of the text is not in the DOM until it is clicked. Structural, not by label,
+  // because the label is localized. Returns whether anything was clicked.
+  function expandTruncated(articles) {
+    let clicked = false;
+    for (const art of articles) {
+      for (const textEl of own(art, SELECTORS.tweetText)) {
+        for (const btn of textEl.querySelectorAll('button')) { btn.click(); clicked = true; }
+      }
+    }
+    return clicked;
   }
 
   // Re-reading a tweet must never trade a parse that saw images for one that saw fewer:
@@ -119,7 +137,10 @@
         // half-collected thread never reaches the focal-tweet check below.
         if (shouldStop && shouldStop()) throw new Error('ABORTED');
         const before = byId.size;
-        for (const art of document.querySelectorAll(SELECTORS.tweet)) {
+        // Expanded before the parse, so a tweet is never stored in its truncated form.
+        let arts = tweetArticles();
+        if (expandTruncated(arts)) { await settle(settleMs, quietMs); arts = tweetArticles(); }
+        for (const art of arts) {
           // Permalink first: it is cheap, and re-parsing a known tweet every scroll pass
           // would re-walk an article body of thousands of nodes for nothing.
           const link = tweetPermalink(art);
@@ -141,7 +162,7 @@
       }
       // Each tweet keeps its first parse, which on an Article is taken before X has
       // mounted a single one of its lazily loaded images. Re-read what is still mounted.
-      for (const art of document.querySelectorAll(SELECTORS.tweet)) {
+      for (const art of tweetArticles()) {
         const link = tweetPermalink(art);
         const prev = link && byId.get(link.id);
         if (!prev) continue;
@@ -163,7 +184,19 @@
     };
   }
 
-  const api = { toOriginalImage, extractText, tweetPermalink, parseTweet, scrapeThread, betterParse };
+  // /<handle>/article/<id>: the Article is rendered whole and outside any <article>, so
+  // there is nothing to scroll for. Everything else goes through the usual parse.
+  function scrapeArticlePage() {
+    const author = pageAuthorHandle();
+    const id = pageStatusId();
+    const body = document.querySelector(SELECTORS.articleBody);
+    if (!author || !id || !body) throw new Error('FOCAL_TWEET_NOT_FOUND');
+    // Cover, title and body share a parent; the rest of the page (sidebar) stays out.
+    const tweet = parseTweet(body.parentElement, { handle: author, id });
+    return { author, sourceUrl: location.href.split('?')[0], tweets: [tweet] };
+  }
+
+  const api = { toOriginalImage, extractText, tweetPermalink, parseTweet, scrapeThread, scrapeArticlePage, expandTruncated, betterParse };
   if (isNode) module.exports = api;
   root.TTM = root.TTM || {};
   Object.assign(root.TTM, api);

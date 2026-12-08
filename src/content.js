@@ -10,7 +10,7 @@
 
   function focalArticle() {
     const id = TTM.pageStatusId();
-    const arts = document.querySelectorAll(TTM.SELECTORS.tweet);
+    const arts = TTM.tweetArticles();
     if (id) {
       for (const art of arts) {
         const link = TTM.tweetPermalink(art);
@@ -20,15 +20,29 @@
     return arts[0] || null; // fallback: first tweet
   }
 
+  // A bar belongs to its nearest <article>: a tweet embedded in an Article body sits before
+  // the Article's own bar in document order. On an Article's own page the Article is not
+  // inside any <article>, so its bar is the one with no article around it.
+  function actionBar() {
+    const { SELECTORS } = TTM;
+    const owner = TTM.isArticlePage() ? null : focalArticle();
+    if (!owner && !TTM.isArticlePage()) return null;
+    return Array.from(document.querySelectorAll(SELECTORS.actionBar))
+      .find((g) => g.closest(SELECTORS.tweet) === owner) || null;
+  }
+
   function injectIntoFirstTweet() {
-    if (!/^\/[^/]+\/status\/\d+/.test(location.pathname)) return; // tweet pages only
-    const article = focalArticle();
-    if (!article) return;
-    const bar = article.querySelector(TTM.SELECTORS.actionBar);
+    if (!/^\/[^/]+\/(?:status|article)\/\d+/.test(location.pathname)) return; // tweet pages only
+    const bar = actionBar();
     if (!bar || bar.querySelector('.ttm-convert-btn')) return; // already injected
     const sample = bar.firstElementChild;   // X's reply cell — mirror its layout classes
+    // The button goes right before share. The old UI ends the bar with the share cell; the
+    // new one groups bookmark + share in a trailing wrapper, so the button joins that group.
+    const share = bar.querySelector('[data-engagement-action="share"]') || bar.lastElementChild;
+    const grouped = !!share && share.parentElement !== bar;
     const cell = document.createElement('div');
-    if (sample) cell.className = sample.className;
+    // The reply cell is flex-1 with min-w-0, which would collapse to nothing in the wrapper.
+    if (sample && !grouped) cell.className = sample.className;
     cell.style.display = 'flex';
     cell.style.alignItems = 'center';
     // X colours each action glyph on the icon itself, not on the bar, and the grey
@@ -36,15 +50,14 @@
     const ref = sample && sample.querySelector('svg');
     if (ref) cell.style.color = getComputedStyle(ref).fill;
     cell.appendChild(TTM.createButton(onConvertClick));
-    const share = bar.lastElementChild;     // X's share button wrapper is last
-    if (share && share !== sample) bar.insertBefore(cell, share);
+    if (share && share !== sample) share.parentElement.insertBefore(cell, share);
     else bar.appendChild(cell);
   }
 
   async function onConvertClick() {
     TTM.showPanel(COLLECTING, '', true);
     try {
-      const thread = await TTM.scrapeThread({
+      const thread = TTM.isArticlePage() ? TTM.scrapeArticlePage() : await TTM.scrapeThread({
         onProgress: (pct) => TTM.showProgress(COLLECTING, '%' + pct),
         shouldStop: TTM.isDismissed
       });
