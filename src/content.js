@@ -25,14 +25,15 @@
   // inside any <article>, so its bar is the one with no article around it.
   function actionBar() {
     const { SELECTORS } = TTM;
-    const owner = TTM.isArticlePage() ? null : focalArticle();
-    if (!owner && !TTM.isArticlePage()) return null;
+    const onArticlePage = TTM.isArticlePage();
+    const owner = onArticlePage ? null : focalArticle();
+    if (!owner && !onArticlePage) return null;
     return Array.from(document.querySelectorAll(SELECTORS.actionBar))
       .find((g) => g.closest(SELECTORS.tweet) === owner) || null;
   }
 
   function injectIntoFirstTweet() {
-    if (!/^\/[^/]+\/(?:status|article)\/\d+/.test(location.pathname)) return; // tweet pages only
+    if (!TTM.pageStatusId()) return; // tweet and Article pages only
     const bar = actionBar();
     if (!bar || bar.querySelector('.ttm-convert-btn')) return; // already injected
     const sample = bar.firstElementChild;   // X's reply cell — mirror its layout classes
