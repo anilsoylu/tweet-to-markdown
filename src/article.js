@@ -1,8 +1,11 @@
 (function (root) {
   'use strict';
   const isNode = typeof module !== 'undefined' && module.exports;
-  const dep = isNode ? require('./selectors.js') : (root.TTM || {});
-  const { SELECTORS, isExternalLink, toOriginalImage } = dep;
+  const dep = isNode
+    ? Object.assign({}, require('./selectors.js'), require('./escape.js'))
+    : (root.TTM || {});
+  const { SELECTORS, isExternalLink, toOriginalImage,
+          escapeMarkdown, escapeLabel, encodeUrl, markdownLink, joinLink } = dep;
 
   const BLANK = { bold: false, italic: false, href: null };
 
@@ -176,7 +179,7 @@
   }
 
   function renderRun(r) {
-    let out = r.text;
+    let out = r.href ? escapeLabel(r.text) : escapeMarkdown(r.text);
     if (r.bold || r.italic) {
       // Whitespace between a marker and its text stops most parsers closing the span.
       const [, lead, core, tail] = out.match(/^(\s*)([\s\S]*?)(\s*)$/);
@@ -186,10 +189,11 @@
         out = lead + mid + tail;
       }
     }
-    return r.href ? '[' + out + '](' + r.href + ')' : out;
+    return r.href ? '[' + out + '](' + encodeUrl(r.href) + ')' : out;
   }
 
-  const renderRuns = (runs) => mergeRuns(runs).map(renderRun).join('');
+  const renderRuns = (runs) => mergeRuns(runs)
+    .reduce((out, r) => (r.href ? joinLink(out, renderRun(r)) : out + renderRun(r)), '');
   const inlineOneLine = (runs) => renderRuns(runs).replace(/\s*\n+\s*/g, ' ').trim();
 
   function listLines(block) {
@@ -215,9 +219,9 @@
   function renderBlocks(blocks) {
     const lines = [];
     for (const b of blocks) {
-      if (b.type === 'heading') lines.push('#'.repeat(b.level + 1) + ' ' + b.text);
+      if (b.type === 'heading') lines.push('#'.repeat(b.level + 1) + ' ' + escapeMarkdown(b.text));
       else if (b.type === 'para') lines.push(renderRuns(b.runs));
-      else if (b.type === 'image') lines.push('![image](' + b.url + ')');
+      else if (b.type === 'image') lines.push('!' + markdownLink('image', b.url));
       else if (b.type === 'code') {
         // A body holding its own ``` line would close the fence early, so outrun it.
         const longest = (b.text.match(/`+/g) || []).reduce((n, r) => Math.max(n, r.length), 0);
@@ -228,7 +232,8 @@
       else if (b.type === 'table') lines.push(tableLines(b).join('\n'));
       else if (b.type === 'rule') lines.push('---');
       else if (b.type === 'embed') {
-        lines.push('[Embedded post' + (b.handle ? ' by @' + b.handle : '') + '](https://x.com/i/status/' + b.id + ')');
+        const label = 'Embedded post' + (b.handle ? ' by @' + b.handle : '');
+        lines.push(markdownLink(label, 'https://x.com/i/status/' + b.id));
       } else if (b.type === 'quote') {
         lines.push(renderBlocks(b.blocks).split('\n').map((l) => ('> ' + l).trim()).join('\n'));
       } else continue;

@@ -13,6 +13,37 @@ test('loading the content scripts in manifest order does not throw', () => {
   assert.doesNotThrow(() => require('../src/markdown.js'));
 });
 
+test('captured article text is escaped in paragraphs, headings, lists, tables and links', () => {
+  const out = md([
+    { type: 'heading', level: 1, text: '<img src=x>' },
+    { type: 'para', runs: [run('![p](https://evil.example/t.png)')] },
+    { type: 'list', ordered: false, items: [{ depth: 0, runs: [run('~~~')] }] },
+    { type: 'table', header: [[run('<b>|c')]], rows: [] },
+    { type: 'para', runs: [run('<b>', { bold: true }), run(' '), run('[x', { href: 'https://e.example/a_(b)' })] }
+  ]);
+  assert.strictEqual(out, [
+    String.raw`## \<img src=x>`, '', String.raw`![p\](https://evil.example/t.png)`, '',
+    String.raw`- \~\~\~`, '', String.raw`| \<b>\|c |`, '| --- |', '',
+    String.raw`**\<b>** [\[x](https://e.example/a_%28b%29)`
+  ].join('\n'));
+});
+
+test('article code blocks are left untouched', () => {
+  const code = '![p](u) <img> \\] ~~~ x]';
+  assert.strictEqual(md([{ type: 'code', lang: '', text: code }]), '```\n' + code + '\n```');
+});
+
+test('article runs cannot turn a following link into an image or open a tag across runs', () => {
+  const link = run('site', { href: 'https://e.example' });
+  const out = (...runs) => renderRuns(runs);
+  assert.strictEqual(out(run('wow!'), link), String.raw`wow\![site](https://e.example)`);
+  assert.strictEqual(out(run('a\\'), link), String.raw`a\\[site](https://e.example)`);
+  assert.strictEqual(out(run('wow!', { bold: true }), link), '**wow!**[site](https://e.example)');
+  assert.strictEqual(out(run('Great!'), run(' bold', { bold: true })), 'Great! **bold**');
+  assert.strictEqual(out(run('<'), run('img src=x>', { bold: true })), String.raw`\<**img src=x>**`);
+  assert.strictEqual(out(run('[a]'), run('(u)', { italic: true })), String.raw`[a\]*(u)*`);
+});
+
 test('empty article renders nothing', () => {
   assert.strictEqual(articleToMarkdown({ title: 't', blocks: [] }), '');
   assert.strictEqual(articleToMarkdown(null), '');

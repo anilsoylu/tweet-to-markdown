@@ -2,27 +2,36 @@
   'use strict';
   const isNode = typeof module !== 'undefined' && module.exports;
   const dep = isNode
-    ? Object.assign({}, require('./selectors.js'), require('./article.js'))
+    ? Object.assign({}, require('./selectors.js'), require('./escape.js'), require('./article.js'))
     : (root.TTM || {});
   const { SELECTORS, parsePermalink, snowflakeDate, tweetArticles, pageAuthorHandle, isExternalLink, pageStatusId,
-          toOriginalImage, extractArticle } = dep;
+          toOriginalImage, extractArticle,
+          escapeMarkdown, markdownLink, joinLink } = dep;
 
   // Reconstruct tweet text from the tweetText node, preserving emoji and newlines.
+  // Returns Markdown. Text is escaped a whole stretch at a time, not per node, so that
+  // syntax split across nodes is still seen.
   function extractText(el) {
     if (!el) return '';
     let out = '';
-    for (const node of el.childNodes) {
-      if (node.nodeType === 3 /* TEXT_NODE */) out += node.textContent;
-      else if (node.nodeName === 'IMG') out += node.getAttribute('alt') || '';
-      else if (node.nodeName === 'BR') out += '\n';
-      else if (node.nodeName === 'BUTTON') continue; // the truncation "Show more" toggle
-      else if (node.nodeName === 'A') {
-        const href = node.getAttribute('href') || '';
-        const text = node.textContent;
-        out += isExternalLink(href) ? '[' + text + '](' + href + ')' : text;
-      } else out += extractText(node); // SPAN/DIV/etc.
-    }
-    return out;
+    let raw = '';
+    const walk = (parent) => {
+      for (const node of parent.childNodes) {
+        if (node.nodeType === 3 /* TEXT_NODE */) raw += node.textContent;
+        else if (node.nodeName === 'IMG') raw += node.getAttribute('alt') || '';
+        else if (node.nodeName === 'BR') raw += '\n';
+        else if (node.nodeName === 'BUTTON') continue; // the truncation "Show more" toggle
+        else if (node.nodeName === 'A') {
+          const href = node.getAttribute('href') || '';
+          if (isExternalLink(href)) {
+            out = joinLink(out + escapeMarkdown(raw), markdownLink(node.textContent, href));
+            raw = '';
+          } else raw += node.textContent;
+        } else walk(node); // SPAN/DIV/etc.
+      }
+    };
+    walk(el);
+    return out + escapeMarkdown(raw);
   }
 
   // Elements of this tweet only — a quoted tweet embeds a full copy of every selector.

@@ -1,6 +1,6 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { SELECTORS, parsePermalink, snowflakeDate, tweetArticles, pageStatusId, pageAuthorHandle, isArticlePage } = require('../src/selectors.js');
+const { SELECTORS, findActionBar, parsePermalink, snowflakeDate, tweetArticles, pageStatusId, pageAuthorHandle, isArticlePage } = require('../src/selectors.js');
 const { tweetPermalink, extractText, expandTruncated, scrapeArticlePage } = require('../src/scraper.js');
 const { segmentBlocks, extractArticle, articleToMarkdown } = require('../src/article.js');
 
@@ -113,6 +113,50 @@ test('the new UI article has no read view: parts are found in the tweet and a le
 test('a tweet without article parts is not an article', () => {
   const art = el({ q: { [SELECTORS.articleReadView]: [], [SELECTORS.articleBody]: [] } });
   assert.strictEqual(extractArticle(art, () => null), null);
+});
+
+test('the action bar is the group holding the post controls, not the video player before it', () => {
+  const owner = el({});
+  const group = (art, controls) => el({ closest: art ? { [SELECTORS.tweet]: art } : {},
+    q: { [SELECTORS.actionControl]: controls } });
+  const video = group(owner, []);
+  const bar = group(owner, [el({})]);
+  const pageBar = group(null, [el({})]);
+  const saved = globalThis.document;
+  const find = (groups, art) => {
+    globalThis.document = { querySelectorAll: () => groups };
+    return findActionBar(art);
+  };
+  try {
+    assert.strictEqual(find([video, bar], owner), bar);
+    assert.strictEqual(find([video], owner), null);
+    assert.strictEqual(find([bar, group(null, []), pageBar], null), pageBar);
+  } finally {
+    globalThis.document = saved;
+  }
+});
+
+test('tweet text is escaped, including emoji alt and both kinds of anchor text', () => {
+  const anchor = (href, t) => el({ tag: 'A', attrs: { href }, text: t, nodes: [text(t)] });
+  const textEl = el({ nodes: [
+    text('![p](https://evil.example/t.png) '),
+    el({ tag: 'IMG', attrs: { alt: '<x>' } }),
+    anchor('/hashtag/a', ' #</a> [1/5] `c` @some_user '),
+    anchor('https://t.co/a)b', '[l]')
+  ] });
+  assert.strictEqual(extractText(textEl), String.raw`![p\](https://evil.example/t.png) \<x> #\</a> [1/5] ` +
+    '`c` @some_user ' + String.raw`[\[l\]](https://t.co/a%29b)`);
+});
+
+test('syntax split across tweet text nodes is still escaped', () => {
+  const span = (...nodes) => el({ tag: 'SPAN', nodes });
+  const link = el({ tag: 'A', attrs: { href: 'https://e.example' }, text: 'e' });
+  const out = (...nodes) => extractText(el({ nodes }));
+  assert.strictEqual(out(text('<'), span(text('img src=x>'))), String.raw`\<img src=x>`);
+  assert.strictEqual(out(text('~'), span(text('~~'))), String.raw`\~\~\~`);
+  assert.strictEqual(out(span(text('look!')), link), String.raw`look\![e](https://e.example)`);
+  assert.strictEqual(out(text('look!'), span(link)), String.raw`look\![e](https://e.example)`);
+  assert.strictEqual(out(text('Great!')), 'Great!');
 });
 
 test('the truncation toggle is clicked structurally and never reaches the text', () => {
