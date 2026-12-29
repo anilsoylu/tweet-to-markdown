@@ -20,16 +20,11 @@
     return arts[0] || null; // fallback: first tweet
   }
 
-  // A bar belongs to its nearest <article>: a tweet embedded in an Article body sits before
-  // the Article's own bar in document order. On an Article's own page the Article is not
-  // inside any <article>, so its bar is the one with no article around it.
   function actionBar() {
-    const { SELECTORS } = TTM;
     const onArticlePage = TTM.isArticlePage();
     const owner = onArticlePage ? null : focalArticle();
     if (!owner && !onArticlePage) return null;
-    return Array.from(document.querySelectorAll(SELECTORS.actionBar))
-      .find((g) => g.closest(SELECTORS.tweet) === owner) || null;
+    return TTM.findActionBar(owner);
   }
 
   function injectIntoFirstTweet() {

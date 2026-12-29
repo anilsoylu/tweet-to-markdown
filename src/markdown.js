@@ -1,8 +1,10 @@
 (function (root) {
   'use strict';
   const isNode = typeof module !== 'undefined' && module.exports;
-  const dep = isNode ? require('./article.js') : (root.TTM || {});
-  const { articleToMarkdown } = dep;
+  const dep = isNode
+    ? Object.assign({}, require('./escape.js'), require('./article.js'))
+    : (root.TTM || {});
+  const { articleToMarkdown, escapeMarkdown, markdownLink } = dep;
 
   // Blank-line runs collapse everywhere except inside a fence, where they are content.
   // Only a run at least as long as the opening fence closes it, so a ``` line inside a
@@ -30,21 +32,21 @@
     const first = thread.tweets[0];
     const date = first.timestamp ? first.timestamp.slice(0, 10) : '';
 
-    const handleLink = '[@' + author + '](https://x.com/' + author + ')';
+    const handleLink = markdownLink('@' + author, 'https://x.com/' + author);
     const article = first.article || null;
 
     const lines = [];
     // Only the heading falls back on a missing title; the cover and the body still belong
     // to the article, and gating them on the title too would silently drop the cover.
-    lines.push(article && article.title ? '# ' + article.title : '# Thread by ' + handleLink);
+    lines.push(article && article.title ? '# ' + escapeMarkdown(article.title) : '# Thread by ' + handleLink);
     lines.push('');
-    const meta = ['[source](' + (thread.sourceUrl || first.permalink) + ')'];
+    const meta = [markdownLink('source', thread.sourceUrl || first.permalink)];
     if (date) meta.unshift(date);
     if (article) meta.unshift(handleLink);
     lines.push('> ' + meta.join(' · '));
     lines.push('');
     if (article) {
-      for (const img of (first.images || [])) { lines.push('![cover](' + img + ')'); lines.push(''); }
+      for (const img of (first.images || [])) { lines.push('!' + markdownLink('cover', img)); lines.push(''); }
     }
 
     thread.tweets.forEach((t, i) => {
@@ -54,15 +56,15 @@
       if (body) { lines.push(body); lines.push(''); }
       // The first article's images are its cover, already emitted above the separator.
       for (const img of (t.article && i === 0 ? [] : t.images || [])) {
-        lines.push('![image](' + img + ')');
+        lines.push('!' + markdownLink('image', img));
         lines.push('');
       }
       if (t.hasVideo) {
-        lines.push('[video](' + t.permalink + ')');
+        lines.push(markdownLink('video', t.permalink));
         lines.push('');
       }
       for (const l of (t.links || [])) {
-        lines.push('🔗 [' + (l.text || l.href) + '](' + l.href + ')');
+        lines.push('🔗 ' + markdownLink(l.text || l.href, l.href));
       }
       if (t.links && t.links.length) lines.push('');
     });

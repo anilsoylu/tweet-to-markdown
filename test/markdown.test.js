@@ -60,6 +60,19 @@ test('renders card links under a tweet', () => {
   assert.match(md, /🔗 \[github\.com\/mendableai\/firecrawl\]\(https:\/\/t\.co\/x\)/);
 });
 
+test('article title, card label and urls cannot inject markup', () => {
+  const out = buildMarkdown({
+    author: 'a', sourceUrl: 'https://x.com/a/status/1) ![p](https://evil.example/t.png',
+    tweets: [{ text: '', images: ['https://pbs.twimg.com/media/a) <b>'], hasVideo: false, permalink: 'p',
+               timestamp: null, links: [{ text: '![p](u) <img> [', href: 'https://e.example/x_(y)%20z' }],
+               article: { title: '<script> [t](u)', blocks: [] } }]
+  });
+  assert.ok(out.startsWith(String.raw`# \<script> [t\](u)`), out);
+  assert.ok(out.includes('[source](https://x.com/a/status/1%29%20![p]%28https://evil.example/t.png)'), out);
+  assert.ok(out.includes('![cover](https://pbs.twimg.com/media/a%29%20%3Cb%3E)'), out);
+  assert.ok(out.includes(String.raw`🔗 [!\[p\](u) \<img> \[](https://e.example/x_%28y%29%20z)`), out);
+});
+
 test('an article thread is titled by the article, not by the author', () => {
   const md = buildMarkdown({
     author: 'MichLieben', sourceUrl: 'https://x.com/MichLieben/status/1',

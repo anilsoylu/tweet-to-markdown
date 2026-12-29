@@ -14,6 +14,7 @@
     photo: 'div[data-testid="tweetPhoto"] img, img[src*="pbs.twimg.com/media/"]',
     videoPlayer: 'div[data-testid="videoPlayer"], div[data-testid="videoComponent"], video',
     actionBar: 'div[role="group"]',
+    actionControl: '[data-engagement-action], [data-testid="reply"]',
     cardLink: '[data-testid="card.wrapper"] a[href], a[data-testid="card.wrapper"][href]',
     quotedTweet: 'div[role="link"][tabindex]',
     articleReadView: '[data-testid="twitterArticleReadView"]',
@@ -75,7 +76,16 @@
     } catch { return url; }
   }
 
-  const api = { SELECTORS, parsePermalink, snowflakeDate, tweetArticles, pageAuthorHandle, isExternalLink, pageStatusId, isArticlePage, toOriginalImage };
+  // A bar belongs to its nearest <article>: a tweet embedded in an Article body sits before
+  // the Article's own bar in document order. On an Article's own page the Article is not
+  // inside any <article>, so its bar is the one with no article around it (owner null).
+  // The control check: X's video player is a role=group too, and comes before the bar.
+  function findActionBar(owner) {
+    return Array.from(document.querySelectorAll(SELECTORS.actionBar))
+      .find((g) => g.closest(SELECTORS.tweet) === owner && g.querySelector(SELECTORS.actionControl)) || null;
+  }
+
+  const api = { findActionBar, SELECTORS, parsePermalink, snowflakeDate, tweetArticles, pageAuthorHandle, isExternalLink, pageStatusId, isArticlePage, toOriginalImage };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   root.TTM = root.TTM || {};
   Object.assign(root.TTM, api);
